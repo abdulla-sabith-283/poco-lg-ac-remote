@@ -23,15 +23,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var tvIrBadge: TextView
     private lateinit var swingBtn: Button
+    private lateinit var sleepBtn: Button
+    private lateinit var energyBtn: Button
 
-    // AC State (loaded from SharedPreferences)
-    private var powerOn = true
-    private var justTurnedOn = false
-    private var jetCoolActive = false
-    private var temp = 26
-    private var mode = 0        // 0=Cool, 1=Dry, 2=Fan, 3=Heat
-    private var fanSpeed = 2    // 0=Auto, 1=Low, 2=Med, 3=High
-    private var swingOn = true
+    // AC State (persisted via SharedPreferences)
+    private var powerOn = false
+    private var hCoolActive = false
+    private var temp = 24
+    private var mode = 0          // 0=Cool, 1=Dry, 2=Fan, 3=AI/Auto
+    private var fanSpeed = 0      // 0=Auto, 1=Low, 2=Med, 3=High
+    private var swingOn = false
+    private var energySaveOn = false
+    private var comfortUp = false
+    private var sleepHours = 0    // 0=Off, 1=1H, 2=2H, 3=3H
 
     // LG AC 28-bit protocol timings (microseconds)
     private val LG_HDR_MARK = 8500
@@ -58,30 +62,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadState() {
-        val prefs = getSharedPreferences("lg_ac_state", Context.MODE_PRIVATE)
-        powerOn = prefs.getBoolean("powerOn", true)
-        temp = prefs.getInt("temp", 26).coerceIn(16, 30)
+        val prefs = getSharedPreferences("lg_akb74955604", Context.MODE_PRIVATE)
+        powerOn = prefs.getBoolean("powerOn", false)
+        temp = prefs.getInt("temp", 24).coerceIn(18, 30)
         mode = prefs.getInt("mode", 0).coerceIn(0, 3)
-        fanSpeed = prefs.getInt("fanSpeed", 2).coerceIn(0, 3)
-        swingOn = prefs.getBoolean("swingOn", true)
+        fanSpeed = prefs.getInt("fanSpeed", 0).coerceIn(0, 3)
+        swingOn = prefs.getBoolean("swingOn", false)
+        energySaveOn = prefs.getBoolean("energySaveOn", false)
     }
 
     private fun saveState() {
-        getSharedPreferences("lg_ac_state", Context.MODE_PRIVATE).edit()
+        getSharedPreferences("lg_akb74955604", Context.MODE_PRIVATE).edit()
             .putBoolean("powerOn", powerOn)
             .putInt("temp", temp)
             .putInt("mode", mode)
             .putInt("fanSpeed", fanSpeed)
             .putBoolean("swingOn", swingOn)
+            .putBoolean("energySaveOn", energySaveOn)
             .apply()
     }
 
     private fun wakeIfNeeded() {
-        if (!powerOn) {
-            powerOn = true
-            justTurnedOn = true
-        }
-        jetCoolActive = false
+        if (!powerOn) powerOn = true
+        hCoolActive = false
     }
 
     private fun roundedBg(fillColor: Int, radiusDp: Int, strokeColor: Int = 0): GradientDrawable {
@@ -96,18 +99,18 @@ class MainActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xFF101216.toInt())
-            setPadding(20.dp, 28.dp, 20.dp, 24.dp)
+            setPadding(18.dp, 24.dp, 18.dp, 20.dp)
         }
 
         // Header Bar
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(4.dp, 0, 4.dp, 16.dp)
+            setPadding(4.dp, 0, 4.dp, 12.dp)
         }
         val title = TextView(this).apply {
-            text = "LG AC • 6711A20088A"
-            textSize = 16f
+            text = "LG Dual Inverter • AKB74955604"
+            textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(0xFFE0E6ED.toInt())
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -123,170 +126,166 @@ class MainActivity : AppCompatActivity() {
         headerRow.addView(title)
         headerRow.addView(tvIrBadge)
 
-        // Top Row: Power & Mode
-        val topRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        // LCD Display Card
+        val displayCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = roundedBg(0xFF171B21.toInt(), 24, 0xFF262C36.toInt())
+            setPadding(16.dp, 20.dp, 16.dp, 20.dp)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            ).apply { bottomMargin = 14.dp }
+        }
+
+        tvMode = TextView(this).apply {
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
         }
-        val powerBtn = makeActionBtn("⏻  POWER", 0xFFFF5252.toInt(), 0xFF26181A.toInt()) { view ->
+        tvTemp = TextView(this).apply {
+            textSize = 68f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(0, 4.dp, 0, 4.dp)
+        }
+        tvStatus = TextView(this).apply {
+            textSize = 13f
+            setTextColor(0xFF9AA5B4.toInt())
+            gravity = Gravity.CENTER
+        }
+
+        displayCard.addView(tvMode)
+        displayCard.addView(tvTemp)
+        displayCard.addView(tvStatus)
+
+        // Row 1: Comfort Air | POWER | Light Off (Matches top row of your physical remote)
+        val row1 = makeRow()
+        val comfortBtn = makeGridBtn("Comfort\nAir") { view ->
+            haptic(view)
+            comfortUp = !comfortUp
+            swingOn = false
+            updateLabels()
+            // Highest louver (0x1309) vs Lowest louver (0x1304)
+            transmitCommand(if (comfortUp) 0x1309 else 0x1304)
+        }
+        val powerBtn = makeGridBtn("⏻\nPOWER", 0xFFFF5252.toInt(), 0xFF2B191B.toInt()) { view ->
             haptic(view)
             powerOn = !powerOn
-            jetCoolActive = false
-            if (powerOn) justTurnedOn = true
+            hCoolActive = false
+            if (!powerOn) sleepHours = 0
             updateLabels()
             sendState()
         }
-        val modeBtn = makeActionBtn("MODE", 0xFFFFFFFF.toInt(), 0xFF1C2026.toInt()) { view ->
+        val lightBtn = makeGridBtn("Light\nOff") { view ->
+            haptic(view)
+            transmitCommand(0xC00A) // Indoor LED display toggle
+        }
+        row1.addView(comfortBtn)
+        row1.addView(space(10))
+        row1.addView(powerBtn)
+        row1.addView(space(10))
+        row1.addView(lightBtn)
+
+        // Row 2: Mode | Temp ▲ | Fan Speed
+        val row2 = makeRow(topMarginDp = 10)
+        val modeBtn = makeGridBtn("Mode") { view ->
             haptic(view)
             wakeIfNeeded()
             mode = (mode + 1) % 4
             updateLabels()
             sendState()
         }
-        topRow.addView(powerBtn)
-        topRow.addView(space(14))
-        topRow.addView(modeBtn)
-
-        // Center Display Card
-        val centerCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            background = roundedBg(0xFF171B21.toInt(), 28, 0xFF262C36.toInt())
-            setPadding(20.dp, 28.dp, 20.dp, 24.dp)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            ).apply {
-                setMargins(0, 18.dp, 0, 18.dp)
-            }
-        }
-
-        tvMode = TextView(this).apply {
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFF4FC3F7.toInt())
-            gravity = Gravity.CENTER
-        }
-        tvTemp = TextView(this).apply {
-            textSize = 72f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(0, 8.dp, 0, 4.dp)
-        }
-        tvStatus = TextView(this).apply {
-            textSize = 14f
-            setTextColor(0xFF9AA5B4.toInt())
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 24.dp)
-        }
-
-        val tempRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        val minusBtn = makeCircleTempBtn("−", 0xFF4DD0E1.toInt()) { view ->
-            haptic(view)
-            wakeIfNeeded()
-            if (temp > 16) temp--
-            updateLabels()
-            sendState()
-        }
-        val plusBtn = makeCircleTempBtn("+", 0xFFFF8A65.toInt()) { view ->
+        val tempUpBtn = makeGridBtn("Temp ▲", 0xFFFF8A65.toInt(), 0xFF232933.toInt()) { view ->
             haptic(view)
             wakeIfNeeded()
             if (temp < 30) temp++
             updateLabels()
             sendState()
         }
-        tempRow.addView(minusBtn)
-        tempRow.addView(space(28))
-        tempRow.addView(plusBtn)
-
-        centerCard.addView(tvMode)
-        centerCard.addView(tvTemp)
-        centerCard.addView(tvStatus)
-        centerCard.addView(tempRow)
-
-        // Bottom Controls Row 1: Fan, Swing, Jet Cool
-        val row1 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        val fanBtn = makeGridBtn("FAN") { view ->
+        val fanBtn = makeGridBtn("Fan\nSpeed") { view ->
             haptic(view)
             wakeIfNeeded()
             fanSpeed = (fanSpeed + 1) % 4
             updateLabels()
             sendState()
         }
-        swingBtn = makeGridBtn("SWING") { view ->
+        row2.addView(modeBtn)
+        row2.addView(space(10))
+        row2.addView(tempUpBtn)
+        row2.addView(space(10))
+        row2.addView(fanBtn)
+
+        // Row 3: Energy Ctrl | Temp ▼ | H'Cool
+        val row3 = makeRow(topMarginDp = 10)
+        energyBtn = makeGridBtn("Energy\nCtrl") { view ->
+            haptic(view)
+            wakeIfNeeded()
+            energySaveOn = !energySaveOn
+            updateLabels()
+            transmitCommand(if (energySaveOn) 0x1004 else 0x1005)
+        }
+        val tempDownBtn = makeGridBtn("Temp ▼", 0xFF4DD0E1.toInt(), 0xFF232933.toInt()) { view ->
+            haptic(view)
+            wakeIfNeeded()
+            if (temp > 18) temp--
+            updateLabels()
+            sendState()
+        }
+        val hCoolBtn = makeGridBtn("H'Cool", 0xFF4FC3F7.toInt()) { view ->
+            haptic(view)
+            wakeIfNeeded()
+            hCoolActive = true
+            updateLabels()
+            transmitCommand(0x1008) // High Capacity / Jet Cool
+        }
+        row3.addView(energyBtn)
+        row3.addView(space(10))
+        row3.addView(tempDownBtn)
+        row3.addView(space(10))
+        row3.addView(hCoolBtn)
+
+        // Row 4: Swing | Sleep (1H/2H/3H/Off)
+        val row4 = makeRow(topMarginDp = 10)
+        swingBtn = makeGridBtn("Swing\nOFF") { view ->
             haptic(view)
             swingOn = !swingOn
             updateLabels()
             transmitCommand(if (swingOn) 0x1314 else 0x1315)
         }
-        val airBtn = makeGridBtn("JET COOL", 0xFF4FC3F7.toInt()) { view ->
+        sleepBtn = makeGridBtn("Sleep\nOFF") { view ->
             haptic(view)
-            wakeIfNeeded()
-            jetCoolActive = true
+            sleepHours = (sleepHours + 1) % 4
             updateLabels()
-            transmitCommand(0x1008)
+            if (sleepHours == 0) {
+                transmitCommand(0xB000) // Cancel sleep timer
+            } else {
+                transmitCommand(0xA000 or ((sleepHours * 60) and 0x0FFF))
+            }
         }
-        row1.addView(fanBtn)
-        row1.addView(space(10))
-        row1.addView(swingBtn)
-        row1.addView(space(10))
-        row1.addView(airBtn)
-
-        // Bottom Controls Row 2: Heat, Cool, Sleep 1H, LED Toggle
-        val row2 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 10.dp }
-        }
-        val hotBtn = makeGridBtn("☀ HEAT", 0xFFFF7043.toInt()) { view ->
-            haptic(view)
-            wakeIfNeeded()
-            mode = 3
-            updateLabels()
-            sendState()
-        }
-        val coolBtn = makeGridBtn("❄ COOL", 0xFF4DD0E1.toInt()) { view ->
-            haptic(view)
-            wakeIfNeeded()
-            mode = 0
-            updateLabels()
-            sendState()
-        }
-        val timerBtn = makeGridBtn("⏰ 1H") { view ->
-            haptic(view)
-            transmitCommand(0xA03C)
-        }
-        val ledBtn = makeGridBtn("💡 LED") { view ->
-            haptic(view)
-            transmitCommand(0xC00A)
-        }
-        row2.addView(hotBtn)
-        row2.addView(space(10))
-        row2.addView(coolBtn)
-        row2.addView(space(10))
-        row2.addView(timerBtn)
-        row2.addView(space(10))
-        row2.addView(ledBtn)
+        row4.addView(swingBtn)
+        row4.addView(space(10))
+        row4.addView(sleepBtn)
 
         root.addView(headerRow)
-        root.addView(topRow)
-        root.addView(centerCard)
+        root.addView(displayCard)
         root.addView(row1)
         root.addView(row2)
+        root.addView(row3)
+        root.addView(row4)
 
         setContentView(root)
         updateLabels()
+    }
+
+    private fun makeRow(topMarginDp: Int = 0) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = topMarginDp.dp }
     }
 
     private fun haptic(view: View) {
@@ -300,39 +299,21 @@ class MainActivity : AppCompatActivity() {
         layoutParams = LinearLayout.LayoutParams(dpWidth.dp, 1)
     }
 
-    private fun makeActionBtn(label: String, textColor: Int, bgColor: Int, onClick: (View) -> Unit): Button {
+    private fun makeGridBtn(
+        label: String,
+        textColor: Int = Color.WHITE,
+        bgColor: Int = 0xFF1C2026.toInt(),
+        onClick: (View) -> Unit
+    ): Button {
         return Button(this).apply {
             text = label
             setTextColor(textColor)
-            textSize = 14f
+            textSize = 13f
+            isAllCaps = false
             typeface = Typeface.DEFAULT_BOLD
-            background = roundedBg(bgColor, 18)
+            background = roundedBg(bgColor, 16)
             setOnClickListener { onClick(it) }
-            layoutParams = LinearLayout.LayoutParams(0, 56.dp, 1f)
-        }
-    }
-
-    private fun makeCircleTempBtn(label: String, textColor: Int, onClick: (View) -> Unit): Button {
-        return Button(this).apply {
-            text = label
-            setTextColor(textColor)
-            textSize = 28f
-            typeface = Typeface.DEFAULT_BOLD
-            background = roundedBg(0xFF232933.toInt(), 36)
-            setOnClickListener { onClick(it) }
-            layoutParams = LinearLayout.LayoutParams(84.dp, 64.dp)
-        }
-    }
-
-    private fun makeGridBtn(label: String, textColor: Int = Color.WHITE, onClick: (View) -> Unit): Button {
-        return Button(this).apply {
-            text = label
-            setTextColor(textColor)
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            background = roundedBg(0xFF1C2026.toInt(), 16)
-            setOnClickListener { onClick(it) }
-            layoutParams = LinearLayout.LayoutParams(0, 58.dp, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, 62.dp, 1f)
         }
     }
 
@@ -351,49 +332,52 @@ class MainActivity : AppCompatActivity() {
             tvTemp.setTextColor(0xFF6C7685.toInt())
             tvMode.text = "STANDBY"
             tvMode.setTextColor(0xFF6C7685.toInt())
-        } else if (jetCoolActive) {
-            tvTemp.text = "JET"
+        } else if (hCoolActive) {
+            tvTemp.text = "HC"
             tvTemp.setTextColor(0xFF4FC3F7.toInt())
-            tvMode.text = "❄ JET COOL"
+            tvMode.text = "❄ H'COOL (MAX)"
             tvMode.setTextColor(0xFF4FC3F7.toInt())
         } else {
-            tvTemp.text = "$temp°"
+            tvTemp.text = "$temp°C"
             tvTemp.setTextColor(Color.WHITE)
             when (mode) {
                 0 -> { tvMode.text = "❄ COOL"; tvMode.setTextColor(0xFF4FC3F7.toInt()) }
                 1 -> { tvMode.text = "💧 DRY"; tvMode.setTextColor(0xFF81D4FA.toInt()) }
                 2 -> { tvMode.text = "🌀 FAN"; tvMode.setTextColor(0xFFA5D6A7.toInt()) }
-                3 -> { tvMode.text = "☀ HEAT"; tvMode.setTextColor(0xFFFF8A65.toInt()) }
+                3 -> { tvMode.text = "🤖 AI AUTO"; tvMode.setTextColor(0xFFFFD54F.toInt()) }
             }
         }
-        tvStatus.text = "Fan: ${fanLabel()}   •   Swing: ${if (swingOn) "ON" else "OFF"}"
-        swingBtn.setTextColor(if (swingOn) 0xFF4FC3F7.toInt() else 0xFF9AA5B4.toInt())
+
+        val ecoTag = if (energySaveOn) "  •  ECO" else ""
+        tvStatus.text = "Fan: ${fanLabel()}  •  Swing: ${if (swingOn) "ON" else "OFF"}$ecoTag"
+
+        swingBtn.text = if (swingOn) "Swing\nON" else "Swing\nOFF"
+        swingBtn.setTextColor(if (swingOn) 0xFF4FC3F7.toInt() else Color.WHITE)
+
+        energyBtn.setTextColor(if (energySaveOn) 0xFF81C784.toInt() else Color.WHITE)
+
+        sleepBtn.text = if (sleepHours == 0) "Sleep\nOFF" else "Sleep\n${sleepHours}H"
+        sleepBtn.setTextColor(if (sleepHours > 0) 0xFF4FC3F7.toInt() else Color.WHITE)
     }
 
+    // LG2 / AKB74955604 command builder: ALWAYS uses 0x08.. for Cooling so compressor engages
     private fun buildCommand(): Int {
         if (!powerOn) return 0xC005
 
-        val baseMode = when (mode) {
-            0 -> 0x0
-            1 -> 0x1
-            2 -> 0x2
-            3 -> 0x4
-            else -> 0x0
+        val modeNibble = when (mode) {
+            0 -> 0x8 // Cooling (LG_MODE_COOLING = 0x0800)
+            1 -> 0x9 // Dehumidify / Dry (LG_MODE_DEHUMIDIFIYING = 0x0900)
+            2 -> 0xA // Fan Only (LG_MODE_FAN = 0x0A00)
+            3 -> 0xB // AI / Auto (LG_MODE_AUTO = 0x0B00)
+            else -> 0x8
         }
 
-        val modeNibble = if (justTurnedOn) {
-            justTurnedOn = false
-            baseMode
-        } else {
-            baseMode or 0x8
-        }
-
-        val tempNibble = (temp - 15).coerceIn(1, 15)
+        val tempNibble = (temp - 15).coerceIn(3, 15) // 18°C = 3 .. 30°C = 15
         val fanNibble = when (fanSpeed) {
-            0 -> 0x5
-            1 -> 0x0
-            2 -> 0x2
-            3 -> 0x4
+            0 -> 0x5 // Auto
+            1 -> 0x0 // Low
+            2 -> 0x2 // Med
+            3 -> 0x4 // High
             else -> 0x5
         }
 
