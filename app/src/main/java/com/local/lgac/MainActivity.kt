@@ -21,6 +21,8 @@ class MainActivity : AppCompatActivity() {
 
     // AC State
     private var powerOn = true
+    private var justTurnedOn = false
+    private var jetCoolActive = false
     private var temp = 26
     private var mode = 0        // 0=Cool, 1=Dry, 2=Fan, 3=Heat
     private var fanSpeed = 2    // 0=Auto, 1=Low, 2=Med, 3=High
@@ -33,7 +35,6 @@ class MainActivity : AppCompatActivity() {
     private val LG_ONE_SPACE = 1600
     private val LG_ZERO_SPACE = 550
     private val LG_FOOTER_MARK = 550
-    private val LG_MIN_GAP = 39750
 
     // LG AC address (fixed)
     private val LG_ADDRESS = 0x88
@@ -47,6 +48,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         buildUi()
+    }
+
+    private fun wakeIfNeeded() {
+        if (!powerOn) {
+            powerOn = true
+            justTurnedOn = true
+        }
+        jetCoolActive = false
     }
 
     private fun buildUi() {
@@ -71,10 +80,13 @@ class MainActivity : AppCompatActivity() {
         }
         val powerBtn = makeSquareButton("PWR", Color.RED) {
             powerOn = !powerOn
+            jetCoolActive = false
+            if (powerOn) justTurnedOn = true
             updateLabels()
             sendState()
         }
         val modeBtn = makeSquareButton("MODE", Color.WHITE) {
+            wakeIfNeeded()
             mode = (mode + 1) % 4
             updateLabels()
             sendState()
@@ -116,11 +128,13 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }
         val minusBtn = makeSquareButton("−", Color.WHITE) {
+            wakeIfNeeded()
             if (temp > 16) temp--
             updateLabels()
             sendState()
         }
         val plusBtn = makeSquareButton("+", Color.WHITE) {
+            wakeIfNeeded()
             if (temp < 30) temp++
             updateLabels()
             sendState()
@@ -134,12 +148,13 @@ class MainActivity : AppCompatActivity() {
         center.addView(tvStatus)
         center.addView(tempRow)
 
-        // Row 1 bottom
+        // Row 1 bottom: Fan, Swing, Jet Cool (AIR)
         val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
         val fanBtn = makeSquareButton("FAN", Color.WHITE) {
+            wakeIfNeeded()
             fanSpeed = (fanSpeed + 1) % 4
             updateLabels()
             sendState()
@@ -147,10 +162,13 @@ class MainActivity : AppCompatActivity() {
         val swingBtn = makeSquareButton("SWING", Color.WHITE) {
             swingOn = !swingOn
             updateLabels()
-            sendState()
+            transmitCommand(if (swingOn) 0x1314 else 0x1315)
         }
         val airBtn = makeSquareButton("AIR", Color.WHITE) {
-            sendState()
+            wakeIfNeeded()
+            jetCoolActive = true
+            updateLabels()
+            transmitCommand(0x1008)
         }
         row1.addView(fanBtn)
         row1.addView(space())
@@ -158,27 +176,28 @@ class MainActivity : AppCompatActivity() {
         row1.addView(space())
         row1.addView(airBtn)
 
-        // Row 2 bottom
+        // Row 2 bottom: Quick Heat, Quick Cool, Sleep Timer, LED/More
         val row2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
         val hotBtn = makeSquareButton("☀", Color.RED) {
+            wakeIfNeeded()
             mode = 3
             updateLabels()
             sendState()
         }
         val coolBtn = makeSquareButton("❄", Color.CYAN) {
+            wakeIfNeeded()
             mode = 0
             updateLabels()
             sendState()
         }
         val timerBtn = makeSquareButton("⏰", Color.WHITE) {
-            sendState()
+            transmitCommand(0xA03C)
         }
         val moreBtn = makeSquareButton("•••", Color.WHITE) {
-            // 现在没有变体可切换，这个按钮可以留空或显示状态
-            Toast.makeText(this, "LG 28-bit protocol", Toast.LENGTH_SHORT).show()
+            transmitCommand(0xC00A)
         }
         row2.addView(hotBtn)
         row2.addView(space())
@@ -213,10 +232,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun fanLabel(): String = when (fanSpeed) {
+        0 -> "Auto"
+        1 -> "Low"
+        2 -> "Med"
+        3 -> "High"
+        else -> "Auto"
+    }
+
     private fun updateLabels() {
         if (!powerOn) {
             tvTemp.text = "OFF"
             tvMode.text = "POWER OFF"
+        } else if (jetCoolActive) {
+            tvTemp.text = "JET"
+            tvMode.text = "❄ JET COOL"
         } else {
             tvTemp.text = "$temp°C"
             tvMode.text = when (mode) {
@@ -227,59 +257,42 @@ class MainActivity : AppCompatActivity() {
                 else -> ""
             }
         }
-        tvStatus.text = "Fan: $fanSpeed | Swing: ${if (swingOn) "ON" else "OFF"}"
+        tvStatus.text = "Fan: ${fanLabel()} | Swing: ${if (swingOn) "ON" else "OFF"}"
     }
 
-    // Build 16-bit command for LG AC
     private fun buildCommand(): Int {
-        // Based on ESPHome / IRremoteESP8266 LG AC layout:
-        // Command 16 bits: [Mode:4][Temp:4][Fan:4][Power:1 + reserved]
-        // 实际布局来自 ESPHome climate_ir_lg:
-        // COMMAND_OFF = 0xC0000 (模式位)
-        // 温度在 bits 8-11, 风扇在 bits 4-7
-        // 但为了最大兼容性，使用更通用的构建方式：
-
-        var cmd = 0
-
-        // 模式位 (bits 12-15)
-        // 0xC000 = OFF, 0x0000 = Cool ON, 0x1000 = Dry, 0x2000 = Fan, 0x4000 = Heat
         if (!powerOn) {
-            cmd = 0xC000
-        } else {
-            cmd = when (mode) {
-                0 -> 0x0000  // Cool
-                1 -> 0x1000  // Dry
-                2 -> 0x2000  // Fan
-                3 -> 0x4000  // Heat
-                else -> 0x0000
-            }
+            return 0xC005 // 0x88C0051
         }
 
-        // 温度 (bits 8-11): temp - 15 (16°C = 1, 30°C = 15)
-        val tempVal = (temp - 15).coerceIn(0, 15)
-        cmd = cmd or ((tempVal and 0x0F) shl 8)
+        val baseMode = when (mode) {
+            0 -> 0x0 // Cool
+            1 -> 0x1 // Dry
+            2 -> 0x2 // Fan
+            3 -> 0x4 // Heat
+            else -> 0x0
+        }
 
-        // 风扇 (bits 4-7)
-        // Auto=0x50? 根据 ESPHome: FAN_AUTO=0x50, FAN_MIN=0x00, FAN_MED=0x20, FAN_MAX=0x40
-        // 但这是完整字节值，放在 bits 4-7 需要右移 4
-        val fanVal = when (fanSpeed) {
-            0 -> 0x5  // Auto
-            1 -> 0x0  // Low
-            2 -> 0x2  // Med
-            3 -> 0x4  // High
+        val modeNibble = if (justTurnedOn) {
+            justTurnedOn = false
+            baseMode
+        } else {
+            baseMode or 0x8
+        }
+
+        val tempNibble = (temp - 15).coerceIn(1, 15)
+
+        val fanNibble = when (fanSpeed) {
+            0 -> 0x5 // Auto
+            1 -> 0x0 // Low
+            2 -> 0x2 // Med
+            3 -> 0x4 // High
             else -> 0x5
         }
-        cmd = cmd or ((fanVal and 0x0F) shl 4)
 
-        // 最低位：电源/保留
-        if (powerOn) {
-            cmd = cmd or 0x01
-        }
-
-        return cmd and 0xFFFF
+        return (0x0 shl 12) or (modeNibble shl 8) or (tempNibble shl 4) or fanNibble
     }
 
-    // Compute 4-bit checksum: sum of four nibbles of 16-bit command
     private fun computeChecksum(command: Int): Int {
         var sum = 0
         var temp = command
@@ -290,24 +303,20 @@ class MainActivity : AppCompatActivity() {
         return sum and 0x0F
     }
 
-    // Build 28-bit raw data: [Address:8][Command:16][Checksum:4]
-    private fun buildRawData(): Long {
-        val command = buildCommand()
-        val checksum = computeChecksum(command)
-        val raw = (LG_ADDRESS.toLong() shl 20) or
-                (command.toLong() shl 4) or
-                checksum.toLong()
-        return raw and 0xFFFFFFFL  // 28 bits
+    private fun sendState() {
+        transmitCommand(buildCommand())
     }
 
-    private fun sendState() {
-        val rawData = buildRawData()
-        val pattern = mutableListOf<Int>()
+    private fun transmitCommand(command16: Int) {
+        val checksum = computeChecksum(command16)
+        val rawData = ((LG_ADDRESS.toLong() shl 20) or
+                (command16.toLong() shl 4) or
+                checksum.toLong()) and 0xFFFFFFFL
 
+        val pattern = mutableListOf<Int>()
         pattern.add(LG_HDR_MARK)
         pattern.add(LG_HDR_SPACE)
 
-        // Send 28 bits MSB first
         for (i in 27 downTo 0) {
             pattern.add(LG_BIT_MARK)
             val bit = (rawData shr i) and 1L
@@ -315,7 +324,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         pattern.add(LG_FOOTER_MARK)
-        pattern.add(LG_MIN_GAP)
 
         try {
             irManager.transmit(38000, pattern.toIntArray())
