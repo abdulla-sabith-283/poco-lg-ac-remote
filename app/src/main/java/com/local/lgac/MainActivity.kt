@@ -10,7 +10,6 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
@@ -26,22 +25,22 @@ class MainActivity : AppCompatActivity() {
     private var mode = 0        // 0=Cool, 1=Dry, 2=Fan, 3=Heat
     private var fanSpeed = 2    // 0=Auto, 1=Low, 2=Med, 3=High
     private var swingOn = true
-    private var variant = 0     // 0, 1, 2
 
-    // LG AC 38kHz timings (microseconds)
-    private val LG_HEADER_MARK = 8000
-    private val LG_HEADER_SPACE = 4000
-    private val LG_BIT_MARK = 600
+    // LG AC 28-bit protocol timings (microseconds)
+    private val LG_HDR_MARK = 8500
+    private val LG_HDR_SPACE = 4250
+    private val LG_BIT_MARK = 550
     private val LG_ONE_SPACE = 1600
     private val LG_ZERO_SPACE = 550
     private val LG_FOOTER_MARK = 550
-    private val LG_FRAME_GAP = 20000
+    private val LG_MIN_GAP = 39750
+
+    // LG AC address (fixed)
+    private val LG_ADDRESS = 0x88
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         irManager = getSystemService(Context.CONSUMER_IR_SERVICE) as ConsumerIrManager
-
-        variant = getSharedPreferences("prefs", MODE_PRIVATE).getInt("variant", 0)
 
         if (!irManager.hasIrEmitter()) {
             Toast.makeText(this, "No IR blaster detected", Toast.LENGTH_LONG).show()
@@ -178,7 +177,8 @@ class MainActivity : AppCompatActivity() {
             sendState()
         }
         val moreBtn = makeSquareButton("•••", Color.WHITE) {
-            showVariantDialog()
+            // 现在没有变体可切换，这个按钮可以留空或显示状态
+            Toast.makeText(this, "LG 28-bit protocol", Toast.LENGTH_SHORT).show()
         }
         row2.addView(hotBtn)
         row2.addView(space())
@@ -227,110 +227,95 @@ class MainActivity : AppCompatActivity() {
                 else -> ""
             }
         }
-        tvStatus.text = "Fan: $fanSpeed | Swing: ${if (swingOn) "ON" else "OFF"} | Variant: $variant"
+        tvStatus.text = "Fan: $fanSpeed | Swing: ${if (swingOn) "ON" else "OFF"}"
     }
 
-    private fun showVariantDialog() {
-        val options = arrayOf(
-            "Variant 0 (LG Standard 16B, Checksum Byte 6)",
-            "Variant 1 (LG Inverted Checksum / Mirror)",
-            "Variant 2 (LG Alternate Byte 13 Checksum)"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("LG 16-Byte Protocol Variant")
-            .setSingleChoiceItems(options, variant) { _, which ->
-                variant = which
-                getSharedPreferences("prefs", MODE_PRIVATE).edit().putInt("variant", variant).apply()
-                updateLabels()
-                Toast.makeText(this, "Variant $variant selected", Toast.LENGTH_SHORT).show()
+    // Build 16-bit command for LG AC
+    private fun buildCommand(): Int {
+        // Based on ESPHome / IRremoteESP8266 LG AC layout:
+        // Command 16 bits: [Mode:4][Temp:4][Fan:4][Power:1 + reserved]
+        // 实际布局来自 ESPHome climate_ir_lg:
+        // COMMAND_OFF = 0xC0000 (模式位)
+        // 温度在 bits 8-11, 风扇在 bits 4-7
+        // 但为了最大兼容性，使用更通用的构建方式：
+
+        var cmd = 0
+
+        // 模式位 (bits 12-15)
+        // 0xC000 = OFF, 0x0000 = Cool ON, 0x1000 = Dry, 0x2000 = Fan, 0x4000 = Heat
+        if (!powerOn) {
+            cmd = 0xC000
+        } else {
+            cmd = when (mode) {
+                0 -> 0x0000  // Cool
+                1 -> 0x1000  // Dry
+                2 -> 0x2000  // Fan
+                3 -> 0x4000  // Heat
+                else -> 0x0000
             }
-            .setPositiveButton("Test Power") { _, _ ->
-                sendState()
-            }
-            .setNegativeButton("Close", null)
-            .show()
+        }
+
+        // 温度 (bits 8-11): temp - 15 (16°C = 1, 30°C = 15)
+        val tempVal = (temp - 15).coerceIn(0, 15)
+        cmd = cmd or ((tempVal and 0x0F) shl 8)
+
+        // 风扇 (bits 4-7)
+        // Auto=0x50? 根据 ESPHome: FAN_AUTO=0x50, FAN_MIN=0x00, FAN_MED=0x20, FAN_MAX=0x40
+        // 但这是完整字节值，放在 bits 4-7 需要右移 4
+        val fanVal = when (fanSpeed) {
+            0 -> 0x5  // Auto
+            1 -> 0x0  // Low
+            2 -> 0x2  // Med
+            3 -> 0x4  // High
+            else -> 0x5
+        }
+        cmd = cmd or ((fanVal and 0x0F) shl 4)
+
+        // 最低位：电源/保留
+        if (powerOn) {
+            cmd = cmd or 0x01
+        }
+
+        return cmd and 0xFFFF
     }
 
-    // Build 16-byte (128-bit) LG AC state frame
-    private fun build16ByteFrame(): ByteArray {
-        val b = ByteArray(16)
-
-        // Byte 0: Header fixed
-        b[0] = 0x88.toByte()
-
-        // Byte 1: Power (bit 3), Mode (bits 4-6), Temp nibble later
-        var byte1 = 0
-        if (powerOn) byte1 = byte1 or (1 shl 3)
-        byte1 = byte1 or ((mode and 0x07) shl 4)
-        val tempVal = (temp - 16).coerceIn(0, 14) // 0..14
-        byte1 = byte1 or ((tempVal and 0x0F) shl 0)
-        b[1] = byte1.toByte()
-
-        // Byte 2: Fan (bits 0-1), Swing (bit 2)
-        var byte2 = fanSpeed and 0x03
-        if (swingOn) byte2 = byte2 or (1 shl 2)
-        b[2] = byte2.toByte()
-
-        // Bytes 3-5: Fixed/submode
-        b[3] = 0x00
-        b[4] = 0x00
-        b[5] = 0x00
-
-        // Byte 6: Checksum (4-bit nibble sum / inverted depending on variant)
-        val nibbleSum = ((b[0].toInt() and 0xF0) shr 4) +
-                (b[0].toInt() and 0x0F) +
-                ((b[1].toInt() and 0xF0) shr 4) +
-                (b[1].toInt() and 0x0F) +
-                ((b[2].toInt() and 0xF0) shr 4) +
-                (b[2].toInt() and 0x0F)
-        val checksum = (nibbleSum and 0x0F)
-        b[6] = when (variant) {
-            0 -> checksum.toByte()
-            1 -> (checksum.inv() and 0x0F).toByte()
-            else -> (((checksum + 1) and 0x0F)).toByte()
+    // Compute 4-bit checksum: sum of four nibbles of 16-bit command
+    private fun computeChecksum(command: Int): Int {
+        var sum = 0
+        var temp = command
+        for (i in 0..3) {
+            sum += temp and 0x0F
+            temp = temp shr 4
         }
+        return sum and 0x0F
+    }
 
-        // Bytes 7-12: Mirror or fixed zeros (LG16 repeats state in second half)
-        for (i in 0..5) {
-            b[7 + i] = b[i]
-        }
-
-        // Byte 13: Second checksum
-        b[13] = when (variant) {
-            0 -> b[6]
-            1 -> ((b[6].toInt() and 0x0F).inv() and 0x0F).toByte()
-            else -> ((b[6].toInt() + 1) and 0x0F).toByte()
-        }
-
-        // Bytes 14-15: Footer
-        b[14] = 0x00
-        b[15] = 0x01
-
-        return b
+    // Build 28-bit raw data: [Address:8][Command:16][Checksum:4]
+    private fun buildRawData(): Long {
+        val command = buildCommand()
+        val checksum = computeChecksum(command)
+        val raw = (LG_ADDRESS.toLong() shl 20) or
+                (command.toLong() shl 4) or
+                checksum.toLong()
+        return raw and 0xFFFFFFFL  // 28 bits
     }
 
     private fun sendState() {
-        val frame = build16ByteFrame()
+        val rawData = buildRawData()
         val pattern = mutableListOf<Int>()
 
-        // Send frame twice (LG ACs require repeat frame)
-        repeat(2) {
-            pattern.add(LG_HEADER_MARK)
-            pattern.add(LG_HEADER_SPACE)
+        pattern.add(LG_HDR_MARK)
+        pattern.add(LG_HDR_SPACE)
 
-            // 16 bytes = 128 bits, LSB-first per LG spec
-            for (byteIndex in 0 until 16) {
-                val byteVal = frame[byteIndex].toInt() and 0xFF
-                for (bitIndex in 0 until 8) {
-                    pattern.add(LG_BIT_MARK)
-                    val bit = (byteVal shr bitIndex) and 1
-                    pattern.add(if (bit == 1) LG_ONE_SPACE else LG_ZERO_SPACE)
-                }
-            }
-
-            pattern.add(LG_FOOTER_MARK)
-            pattern.add(LG_FRAME_GAP)
+        // Send 28 bits MSB first
+        for (i in 27 downTo 0) {
+            pattern.add(LG_BIT_MARK)
+            val bit = (rawData shr i) and 1L
+            pattern.add(if (bit == 1L) LG_ONE_SPACE else LG_ZERO_SPACE)
         }
+
+        pattern.add(LG_FOOTER_MARK)
+        pattern.add(LG_MIN_GAP)
 
         try {
             irManager.transmit(38000, pattern.toIntArray())
