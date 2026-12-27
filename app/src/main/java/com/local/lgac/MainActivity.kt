@@ -18,23 +18,24 @@ class MainActivity : AppCompatActivity() {
     private lateinit var irManager: ConsumerIrManager
     private lateinit var tvTemp: TextView
     private lateinit var tvMode: TextView
+    private lateinit var tvStatus: TextView
 
-    // State
+    // AC State
     private var powerOn = true
     private var temp = 26
     private var mode = 0        // 0=Cool, 1=Dry, 2=Fan, 3=Heat
     private var fanSpeed = 2    // 0=Auto, 1=Low, 2=Med, 3=High
     private var swingOn = true
-    private var variant = 0     // 0, 1, 2 known LG 16-bit variants
+    private var variant = 0     // 0, 1, 2
 
-    // Standard LG 38kHz IR timings (microseconds)
-    private val HEADER_MARK = 8500
-    private val HEADER_SPACE = 4250
-    private val BIT_MARK = 550
-    private val ONE_SPACE = 1600
-    private val ZERO_SPACE = 550
-    private val FOOTER_MARK = 550
-    private val FOOTER_GAP = 20000
+    // LG AC 38kHz timings (microseconds)
+    private val LG_HEADER_MARK = 8000
+    private val LG_HEADER_SPACE = 4000
+    private val LG_BIT_MARK = 600
+    private val LG_ONE_SPACE = 1600
+    private val LG_ZERO_SPACE = 550
+    private val LG_FOOTER_MARK = 550
+    private val LG_FRAME_GAP = 20000
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,13 +57,12 @@ class MainActivity : AppCompatActivity() {
             setPadding(32, 48, 32, 32)
         }
 
-        // Title
         val title = TextView(this).apply {
             text = "LG AC 6711A20088A/E"
             textSize = 20f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 32)
+            setPadding(0, 0, 0, 24)
         }
 
         // Top row: Power + Mode
@@ -70,11 +70,12 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        val powerBtn = makeCircleButton("⏻", Color.RED) {
+        val powerBtn = makeSquareButton("PWR", Color.RED) {
             powerOn = !powerOn
+            updateLabels()
             sendState()
         }
-        val modeBtn = makeCircleButton("MODE", Color.WHITE) {
+        val modeBtn = makeSquareButton("MODE", Color.WHITE) {
             mode = (mode + 1) % 4
             updateLabels()
             sendState()
@@ -86,65 +87,70 @@ class MainActivity : AppCompatActivity() {
         topRow.addView(spacer1)
         topRow.addView(modeBtn)
 
-        // Center Temp display + buttons
+        // Center display
         val center = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(0, 48, 0, 48)
+            setPadding(0, 32, 0, 32)
         }
 
         tvMode = TextView(this).apply {
-            text = "❄ COOL"
             textSize = 22f
             setTextColor(0xFF4FC3F7.toInt())
             gravity = Gravity.CENTER
         }
         tvTemp = TextView(this).apply {
-            text = "$temp°C"
             textSize = 64f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(0, 16, 0, 16)
+            setPadding(0, 16, 0, 8)
+        }
+        tvStatus = TextView(this).apply {
+            textSize = 14f
+            setTextColor(0xFFAAAAAA.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 16)
         }
 
         val tempRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        val minusBtn = makeCircleButton("−", Color.WHITE) {
+        val minusBtn = makeSquareButton("−", Color.WHITE) {
             if (temp > 16) temp--
             updateLabels()
             sendState()
         }
-        val plusBtn = makeCircleButton("+", Color.WHITE) {
+        val plusBtn = makeSquareButton("+", Color.WHITE) {
             if (temp < 30) temp++
             updateLabels()
             sendState()
         }
         tempRow.addView(minusBtn)
-        tempRow.addView(TextView(this).apply {
-            text = "   "
-        })
+        tempRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(24, 1) })
         tempRow.addView(plusBtn)
 
         center.addView(tvMode)
         center.addView(tvTemp)
+        center.addView(tvStatus)
         center.addView(tempRow)
 
-        // Row 1 bottom: Fan, Swing, Airflow
+        // Row 1 bottom
         val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        val fanBtn = makeCircleButton("FAN", Color.WHITE) {
+        val fanBtn = makeSquareButton("FAN", Color.WHITE) {
             fanSpeed = (fanSpeed + 1) % 4
+            updateLabels()
             sendState()
         }
-        val swingBtn = makeCircleButton("SWING", Color.WHITE) {
+        val swingBtn = makeSquareButton("SWING", Color.WHITE) {
             swingOn = !swingOn
+            updateLabels()
             sendState()
         }
-        val airBtn = makeCircleButton("AIR", Color.WHITE) {
+        val airBtn = makeSquareButton("AIR", Color.WHITE) {
             sendState()
         }
         row1.addView(fanBtn)
@@ -153,25 +159,25 @@ class MainActivity : AppCompatActivity() {
         row1.addView(space())
         row1.addView(airBtn)
 
-        // Row 2 bottom: Quick Hot, Quick Cool, Timer, More (...)
+        // Row 2 bottom
         val row2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        val hotBtn = makeCircleButton("☀", Color.RED) {
+        val hotBtn = makeSquareButton("☀", Color.RED) {
             mode = 3
             updateLabels()
             sendState()
         }
-        val coolBtn = makeCircleButton("❄", Color.CYAN) {
+        val coolBtn = makeSquareButton("❄", Color.CYAN) {
             mode = 0
             updateLabels()
             sendState()
         }
-        val timerBtn = makeCircleButton("⏰", Color.WHITE) {
+        val timerBtn = makeSquareButton("⏰", Color.WHITE) {
             sendState()
         }
-        val moreBtn = makeCircleButton("•••", Color.WHITE) {
+        val moreBtn = makeSquareButton("•••", Color.WHITE) {
             showVariantDialog()
         }
         row2.addView(hotBtn)
@@ -193,43 +199,50 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun space() = View(this).apply {
-        layoutParams = LinearLayout.LayoutParams(24, 1)
+        layoutParams = LinearLayout.LayoutParams(20, 1)
     }
 
-    private fun makeCircleButton(label: String, color: Int, onClick: () -> Unit): Button {
+    private fun makeSquareButton(label: String, color: Int, onClick: () -> Unit): Button {
         return Button(this).apply {
             text = label
             setTextColor(color)
-            textSize = 14f
+            textSize = 13f
             setBackgroundColor(0xFF2A2A2A.toInt())
             setOnClickListener { onClick() }
-            layoutParams = LinearLayout.LayoutParams(150, 150)
+            layoutParams = LinearLayout.LayoutParams(160, 140)
         }
     }
 
     private fun updateLabels() {
-        tvTemp.text = "$temp°C"
-        tvMode.text = when (mode) {
-            0 -> "❄ COOL"
-            1 -> "💧 DRY"
-            2 -> "🌀 FAN"
-            3 -> "☀ HEAT"
-            else -> ""
+        if (!powerOn) {
+            tvTemp.text = "OFF"
+            tvMode.text = "POWER OFF"
+        } else {
+            tvTemp.text = "$temp°C"
+            tvMode.text = when (mode) {
+                0 -> "❄ COOL"
+                1 -> "💧 DRY"
+                2 -> "🌀 FAN"
+                3 -> "☀ HEAT"
+                else -> ""
+            }
         }
+        tvStatus.text = "Fan: $fanSpeed | Swing: ${if (swingOn) "ON" else "OFF"} | Variant: $variant"
     }
 
     private fun showVariantDialog() {
         val options = arrayOf(
-            "Variant 0 (Standard LG 16-bit)",
-            "Variant 1 (Inverted Checksum / Bit Order)",
-            "Variant 2 (Shifted Fields)"
+            "Variant 0 (LG Standard 16B, Checksum Byte 6)",
+            "Variant 1 (LG Inverted Checksum / Mirror)",
+            "Variant 2 (LG Alternate Byte 13 Checksum)"
         )
         AlertDialog.Builder(this)
-            .setTitle("Select LG Protocol Variant")
+            .setTitle("LG 16-Byte Protocol Variant")
             .setSingleChoiceItems(options, variant) { _, which ->
                 variant = which
                 getSharedPreferences("prefs", MODE_PRIVATE).edit().putInt("variant", variant).apply()
-                Toast.makeText(this, "Variant $variant selected. Press a button to test.", Toast.LENGTH_SHORT).show()
+                updateLabels()
+                Toast.makeText(this, "Variant $variant selected", Toast.LENGTH_SHORT).show()
             }
             .setPositiveButton("Test Power") { _, _ ->
                 sendState()
@@ -238,62 +251,86 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun build16BitPayload(): Int {
-        // LG 16-bit AC layout (8-bit + 8-bit inverted/checksum depending on variant)
-        // Bits: [Power][Mode 3b][Temp 4b][Fan 2b][Swing 1b]
-        var data = 0
+    // Build 16-byte (128-bit) LG AC state frame
+    private fun build16ByteFrame(): ByteArray {
+        val b = ByteArray(16)
 
-        // Power bit at bit 15 or bit 3 depending on variant
-        if (powerOn) data = data or (1 shl 3)
+        // Byte 0: Header fixed
+        b[0] = 0x88.toByte()
 
-        // Mode (3 bits) starting bit 4
-        data = data or ((mode and 0x07) shl 4)
+        // Byte 1: Power (bit 3), Mode (bits 4-6), Temp nibble later
+        var byte1 = 0
+        if (powerOn) byte1 = byte1 or (1 shl 3)
+        byte1 = byte1 or ((mode and 0x07) shl 4)
+        val tempVal = (temp - 16).coerceIn(0, 14) // 0..14
+        byte1 = byte1 or ((tempVal and 0x0F) shl 0)
+        b[1] = byte1.toByte()
 
-        // Temp (4 bits) starting bit 7 (16-30 -> 0-14)
-        val tempVal = (temp - 16).coerceIn(0, 15)
-        data = data or ((tempVal and 0x0F) shl 7)
+        // Byte 2: Fan (bits 0-1), Swing (bit 2)
+        var byte2 = fanSpeed and 0x03
+        if (swingOn) byte2 = byte2 or (1 shl 2)
+        b[2] = byte2.toByte()
 
-        // Fan (2 bits) starting bit 11
-        data = data or ((fanSpeed and 0x03) shl 11)
+        // Bytes 3-5: Fixed/submode
+        b[3] = 0x00
+        b[4] = 0x00
+        b[5] = 0x00
 
-        // Swing bit 13
-        if (swingOn) data = data or (1 shl 13)
-
-        // Apply variant adjustments
-        return when (variant) {
-            0 -> data and 0xFFFF
-            1 -> {
-                // Invert lower byte as checksum
-                val hi = (data shr 8) and 0xFF
-                val lo = data and 0xFF
-                ((hi shl 8) or (lo.inv() and 0xFF)) and 0xFFFF
-            }
-            2 -> {
-                // Shift field layout
-                var d2 = 0
-                if (powerOn) d2 = d2 or (1 shl 12)
-                d2 = d2 or ((mode and 0x07) shl 8)
-                d2 = d2 or ((tempVal and 0x0F) shl 4)
-                d2 = d2 or (fanSpeed and 0x03)
-                d2 and 0xFFFF
-            }
-            else -> data and 0xFFFF
+        // Byte 6: Checksum (4-bit nibble sum / inverted depending on variant)
+        val nibbleSum = ((b[0].toInt() and 0xF0) shr 4) +
+                (b[0].toInt() and 0x0F) +
+                ((b[1].toInt() and 0xF0) shr 4) +
+                (b[1].toInt() and 0x0F) +
+                ((b[2].toInt() and 0xF0) shr 4) +
+                (b[2].toInt() and 0x0F)
+        val checksum = (nibbleSum and 0x0F)
+        b[6] = when (variant) {
+            0 -> checksum.toByte()
+            1 -> (checksum.inv() and 0x0F).toByte()
+            else -> (((checksum + 1) and 0x0F)).toByte()
         }
+
+        // Bytes 7-12: Mirror or fixed zeros (LG16 repeats state in second half)
+        for (i in 0..5) {
+            b[7 + i] = b[i]
+        }
+
+        // Byte 13: Second checksum
+        b[13] = when (variant) {
+            0 -> b[6]
+            1 -> ((b[6].toInt() and 0x0F).inv() and 0x0F).toByte()
+            else -> ((b[6].toInt() + 1) and 0x0F).toByte()
+        }
+
+        // Bytes 14-15: Footer
+        b[14] = 0x00
+        b[15] = 0x01
+
+        return b
     }
 
     private fun sendState() {
-        val code = build16BitPayload()
+        val frame = build16ByteFrame()
         val pattern = mutableListOf<Int>()
-        pattern.add(HEADER_MARK)
-        pattern.add(HEADER_SPACE)
 
-        for (i in 15 downTo 0) {
-            pattern.add(BIT_MARK)
-            val bit = (code shr i) and 1
-            pattern.add(if (bit == 1) ONE_SPACE else ZERO_SPACE)
+        // Send frame twice (LG ACs require repeat frame)
+        repeat(2) {
+            pattern.add(LG_HEADER_MARK)
+            pattern.add(LG_HEADER_SPACE)
+
+            // 16 bytes = 128 bits, LSB-first per LG spec
+            for (byteIndex in 0 until 16) {
+                val byteVal = frame[byteIndex].toInt() and 0xFF
+                for (bitIndex in 0 until 8) {
+                    pattern.add(LG_BIT_MARK)
+                    val bit = (byteVal shr bitIndex) and 1
+                    pattern.add(if (bit == 1) LG_ONE_SPACE else LG_ZERO_SPACE)
+                }
+            }
+
+            pattern.add(LG_FOOTER_MARK)
+            pattern.add(LG_FRAME_GAP)
         }
-        pattern.add(FOOTER_MARK)
-        pattern.add(FOOTER_GAP)
 
         try {
             irManager.transmit(38000, pattern.toIntArray())
