@@ -25,19 +25,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var swingBtn: Button
     private lateinit var sleepBtn: Button
     private lateinit var energyBtn: Button
+    private lateinit var comfortBtn: Button
 
-    // AC State (persisted via SharedPreferences)
+    // Persisted AC State
     private var powerOn = false
+    private var justTurnedOn = false
     private var hCoolActive = false
     private var temp = 24
     private var mode = 0          // 0=Cool, 1=Dry, 2=Fan, 3=AI/Auto
     private var fanSpeed = 0      // 0=Auto, 1=Low, 2=Med, 3=High
     private var swingOn = false
     private var energySaveOn = false
-    private var comfortUp = false
+    private var comfortStep = 0   // 0=Off, 1=Up (0x1309), 2=Down (0x1304)
     private var sleepHours = 0    // 0=Off, 1=1H, 2=2H, 3=3H
 
-    // LG AC 28-bit protocol timings (microseconds)
+    // LG 28-bit IR Timings (microseconds)
     private val LG_HDR_MARK = 8500
     private val LG_HDR_SPACE = 4250
     private val LG_BIT_MARK = 550
@@ -62,28 +64,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadState() {
-        val prefs = getSharedPreferences("lg_akb74955604", Context.MODE_PRIVATE)
+        val prefs = getSharedPreferences("lg_akb74955604_v2", Context.MODE_PRIVATE)
         powerOn = prefs.getBoolean("powerOn", false)
         temp = prefs.getInt("temp", 24).coerceIn(18, 30)
         mode = prefs.getInt("mode", 0).coerceIn(0, 3)
         fanSpeed = prefs.getInt("fanSpeed", 0).coerceIn(0, 3)
         swingOn = prefs.getBoolean("swingOn", false)
         energySaveOn = prefs.getBoolean("energySaveOn", false)
+        comfortStep = prefs.getInt("comfortStep", 0).coerceIn(0, 2)
     }
 
     private fun saveState() {
-        getSharedPreferences("lg_akb74955604", Context.MODE_PRIVATE).edit()
+        getSharedPreferences("lg_akb74955604_v2", Context.MODE_PRIVATE).edit()
             .putBoolean("powerOn", powerOn)
             .putInt("temp", temp)
             .putInt("mode", mode)
             .putInt("fanSpeed", fanSpeed)
             .putBoolean("swingOn", swingOn)
             .putBoolean("energySaveOn", energySaveOn)
+            .putInt("comfortStep", comfortStep)
             .apply()
     }
 
     private fun wakeIfNeeded() {
-        if (!powerOn) powerOn = true
+        if (!powerOn) {
+            powerOn = true
+            justTurnedOn = true
+        }
         hCoolActive = false
     }
 
@@ -131,7 +138,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             background = roundedBg(0xFF171B21.toInt(), 24, 0xFF262C36.toInt())
-            setPadding(16.dp, 20.dp, 16.dp, 20.dp)
+            setPadding(16.dp, 18.dp, 16.dp, 18.dp)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -145,7 +152,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }
         tvTemp = TextView(this).apply {
-            textSize = 68f
+            textSize = 66f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setPadding(0, 4.dp, 0, 4.dp)
@@ -155,32 +162,61 @@ class MainActivity : AppCompatActivity() {
             setTextColor(0xFF9AA5B4.toInt())
             gravity = Gravity.CENTER
         }
+        val hintText = TextView(this).apply {
+            text = "Tip: Long-press POWER to force wake-on if out of sync"
+            textSize = 11f
+            setTextColor(0xFF5C6675.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0, 10.dp, 0, 0)
+        }
 
         displayCard.addView(tvMode)
         displayCard.addView(tvTemp)
         displayCard.addView(tvStatus)
+        displayCard.addView(hintText)
 
-        // Row 1: Comfort Air | POWER | Light Off (Matches top row of your physical remote)
+        // Row 1: Comfort Air | POWER (Tap=Toggle, Long-Press=Force ON) | Light Off
         val row1 = makeRow()
-        val comfortBtn = makeGridBtn("Comfort\nAir") { view ->
+        comfortBtn = makeGridBtn("Comfort\nOFF") { view ->
             haptic(view)
-            comfortUp = !comfortUp
+            wakeIfNeeded()
+            comfortStep = (comfortStep + 1) % 3
             swingOn = false
             updateLabels()
-            // Highest louver (0x1309) vs Lowest louver (0x1304)
-            transmitCommand(if (comfortUp) 0x1309 else 0x1304)
+            when (comfortStep) {
+                1 -> transmitCommand(0x1309) // Upper vane
+                2 -> transmitCommand(0x1304) // Lower vane
+                0 -> transmitCommand(0x1315) // Center/Off
+            }
         }
         val powerBtn = makeGridBtn("⏻\nPOWER", 0xFFFF5252.toInt(), 0xFF2B191B.toInt()) { view ->
             haptic(view)
             powerOn = !powerOn
             hCoolActive = false
-            if (!powerOn) sleepHours = 0
+            if (powerOn) {
+                justTurnedOn = true
+            } else {
+                sleepHours = 0
+                comfortStep = 0
+            }
             updateLabels()
             sendState()
+        }.apply {
+            // Long-press forces Power-On (0x00..) even if app already thinks AC is ON
+            setOnLongClickListener { view ->
+                haptic(view)
+                powerOn = true
+                hCoolActive = false
+                justTurnedOn = true
+                updateLabels()
+                sendState()
+                Toast.makeText(this@MainActivity, "Forced Power-On sent", Toast.LENGTH_SHORT).show()
+                true
+            }
         }
         val lightBtn = makeGridBtn("Light\nOff") { view ->
             haptic(view)
-            transmitCommand(0xC00A) // Indoor LED display toggle
+            transmitCommand(0xC00A)
         }
         row1.addView(comfortBtn)
         row1.addView(space(10))
@@ -235,10 +271,17 @@ class MainActivity : AppCompatActivity() {
         }
         val hCoolBtn = makeGridBtn("H'Cool", 0xFF4FC3F7.toInt()) { view ->
             haptic(view)
-            wakeIfNeeded()
+            val wasOff = !powerOn
+            powerOn = true
+            mode = 0
+            temp = 18
+            fanSpeed = 3
             hCoolActive = true
+            justTurnedOn = wasOff
             updateLabels()
-            transmitCommand(0x1008) // High Capacity / Jet Cool
+            // Send Cool 18°C High first (wakes unit if off), then 0x1008 Jet Cool
+            sendState()
+            view.postDelayed({ transmitCommand(0x1008) }, 120)
         }
         row3.addView(energyBtn)
         row3.addView(space(10))
@@ -246,11 +289,13 @@ class MainActivity : AppCompatActivity() {
         row3.addView(space(10))
         row3.addView(hCoolBtn)
 
-        // Row 4: Swing | Sleep (1H/2H/3H/Off)
+        // Row 4: Swing | Sleep (1H / 2H / 3H / OFF)
         val row4 = makeRow(topMarginDp = 10)
         swingBtn = makeGridBtn("Swing\nOFF") { view ->
             haptic(view)
+            wakeIfNeeded()
             swingOn = !swingOn
+            if (swingOn) comfortStep = 0
             updateLabels()
             transmitCommand(if (swingOn) 0x1314 else 0x1315)
         }
@@ -259,7 +304,7 @@ class MainActivity : AppCompatActivity() {
             sleepHours = (sleepHours + 1) % 4
             updateLabels()
             if (sleepHours == 0) {
-                transmitCommand(0xB000) // Cancel sleep timer
+                transmitCommand(0xB000)
             } else {
                 transmitCommand(0xA000 or ((sleepHours * 60) and 0x0FFF))
             }
@@ -354,22 +399,36 @@ class MainActivity : AppCompatActivity() {
         swingBtn.text = if (swingOn) "Swing\nON" else "Swing\nOFF"
         swingBtn.setTextColor(if (swingOn) 0xFF4FC3F7.toInt() else Color.WHITE)
 
+        comfortBtn.text = when (comfortStep) {
+            1 -> "Comfort\nUP"
+            2 -> "Comfort\nDOWN"
+            else -> "Comfort\nOFF"
+        }
+        comfortBtn.setTextColor(if (comfortStep > 0) 0xFF4FC3F7.toInt() else Color.WHITE)
+
         energyBtn.setTextColor(if (energySaveOn) 0xFF81C784.toInt() else Color.WHITE)
 
         sleepBtn.text = if (sleepHours == 0) "Sleep\nOFF" else "Sleep\n${sleepHours}H"
         sleepBtn.setTextColor(if (sleepHours > 0) 0xFF4FC3F7.toInt() else Color.WHITE)
     }
 
-    // LG2 / AKB74955604 command builder: ALWAYS uses 0x08.. for Cooling so compressor engages
     private fun buildCommand(): Int {
         if (!powerOn) return 0xC005
 
-        val modeNibble = when (mode) {
-            0 -> 0x8 // Cooling (LG_MODE_COOLING = 0x0800)
-            1 -> 0x9 // Dehumidify / Dry (LG_MODE_DEHUMIDIFIYING = 0x0900)
-            2 -> 0xA // Fan Only (LG_MODE_FAN = 0x0A00)
-            3 -> 0xB // AI / Auto (LG_MODE_AUTO = 0x0B00)
-            else -> 0x8
+        val baseMode = when (mode) {
+            0 -> 0x0 // Cool
+            1 -> 0x1 // Dry
+            2 -> 0x2 // Fan
+            3 -> 0x3 // AI / Auto
+            else -> 0x0
+        }
+
+        // 0x00..0x03 turns unit ON from OFF; 0x08..0x0B updates state while already ON
+        val modeNibble = if (justTurnedOn) {
+            justTurnedOn = false
+            baseMode
+        } else {
+            baseMode or 0x8
         }
 
         val tempNibble = (temp - 15).coerceIn(3, 15) // 18°C = 3 .. 30°C = 15
